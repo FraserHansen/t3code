@@ -397,6 +397,23 @@ describe("copying a table as HTML", () => {
         // An absent inline style reads as "": the align attribute still applies.
         row(cell("TD", "  Bob\n  Smith "), cell("TD", "3", { align: "center" }, { textAlign: "" })),
         row(cell("TD", "text", { align: "justify" }), cell("TD", "4", {}, { textAlign: "end" })),
+        row(
+          cell("TD", "See ").append(
+            new FakeElement("A", [], { href: "https://example.com/?a=1&b=2" }).append(
+              new FakeElement("STRONG").append(new FakeText("A & B")),
+            ),
+            new FakeText(" or "),
+            new FakeElement("A", [], { href: "mailto:info@example.com" }).append(
+              new FakeText("email us"),
+            ),
+            new FakeText("."),
+          ),
+          cell("TD", "").append(
+            new FakeElement("A", [], { href: "javascript:void(0)" }).append(new FakeText("Script")),
+            new FakeText(" / "),
+            new FakeElement("A", [], { href: "/workspace/file" }).append(new FakeText("File")),
+          ),
+        ),
       ),
     );
 
@@ -410,6 +427,7 @@ describe("copying a table as HTML", () => {
         '    <tr><td>A &amp; B &lt;&quot;Ltd&quot;&gt;</td><td align="right">1,200</td></tr>',
         '    <tr><td>Bob Smith</td><td align="center">3</td></tr>',
         '    <tr><td align="justify">text</td><td align="right">4</td></tr>',
+        '    <tr><td>See <a href="https://example.com/?a=1&amp;b=2">A &amp; B</a> or <a href="mailto:info@example.com">email us</a>.</td><td>Script / File</td></tr>',
         "  </tbody>",
         "</table>",
       ].join("\n"),

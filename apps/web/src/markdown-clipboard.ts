@@ -3,6 +3,7 @@ import { parseUrl } from "@t3tools/shared/url";
 
 const SKIPPED_TAGS = new Set(["BUTTON", "INPUT", "SCRIPT", "STYLE", "TEMPLATE"]);
 const SKIPPED_CLASS_NAMES = ["select-none", "sr-only"];
+const PORTABLE_LINK_PREFIX = /^(?:https?:\/\/|mailto:)/i;
 const SANITIZED_HTML_SELECTOR = [
   "button",
   "input",
@@ -339,7 +340,7 @@ export function restorePastedMarkdownLinks(plain: string, html: string): string 
     // Linked identifiers in API docs code samples must stay literal code.
     if (anchor.closest("pre, code")) continue;
     const href = anchor.getAttribute("href")?.trim() ?? "";
-    if (!/^(?:https?:\/\/|mailto:)/i.test(href)) continue;
+    if (!PORTABLE_LINK_PREFIX.test(href)) continue;
     let url: URL;
     try {
       url = new URL(href);
@@ -409,7 +410,7 @@ function serializeAnchor(anchor: Element, inTableCell: boolean): string {
   if (markdownCopy !== null) return escapeTablePipes(markdownCopy, inTableCell);
   const content = serializeChildren(anchor, inTableCell);
   const href = anchor.getAttribute("href") ?? "";
-  if (!/^(?:https?:\/\/|mailto:)/i.test(href)) return content;
+  if (!PORTABLE_LINK_PREFIX.test(href)) return content;
   const label = content.trim();
   if (!label) return content;
   // Markdown keeps spaces inside a label, so a padded link pastes back as it rendered.
@@ -800,6 +801,7 @@ const CELL_BLOCK_EDGE = "\u0001";
 const CELL_LINE_BREAK = "\u0002";
 // HTML's collapsible whitespace; a nonbreaking space is content.
 const COLLAPSIBLE_WHITESPACE = /[ \t\n\r\f]+/g;
+type HtmlCellPart = string | { href: string } | null;
 
 /** Preformatted text keeps its lines and spacing as breaks and nonbreaking spaces. */
 function preformattedCellText(text: string): string {
@@ -809,8 +811,8 @@ function preformattedCellText(text: string): string {
     .replaceAll(" ", "\u00a0");
 }
 
-/** Collects a cell's text with block edges and breaks marked, and each formula as its TeX. */
-function collectHtmlCellText(node: Node, parts: string[], preformatted: boolean): void {
+/** Marks block edges, breaks, and links while collecting a cell's text. */
+function collectHtmlCellText(node: Node, parts: HtmlCellPart[], preformatted: boolean): void {
   for (const child of node.childNodes) {
     if (child.nodeType === Node.TEXT_NODE) {
       const text = child.textContent ?? "";
@@ -829,7 +831,7 @@ function collectHtmlCellText(node: Node, parts: string[], preformatted: boolean)
       continue;
     }
     if (element.tagName === "PRE") {
-      const code: string[] = [];
+      const code: HtmlCellPart[] = [];
       collectHtmlCellText(element, code, true);
       // A code block's closing newline ends the block, not a blank line.
       parts.push(CELL_BLOCK_EDGE, code.join("").replace(/\u0002$/, ""), CELL_BLOCK_EDGE);
@@ -838,8 +840,13 @@ function collectHtmlCellText(node: Node, parts: string[], preformatted: boolean)
     // Cells of a nested table stay apart on their row's line.
     const separator = element.tagName === "TD" || element.tagName === "TH" ? " " : "";
     const boundary = HTML_CELL_BLOCK_TAGS.has(element.tagName) ? CELL_BLOCK_EDGE : separator;
+    const href =
+      !preformatted && element.tagName === "A" ? element.getAttribute("href")?.trim() : undefined;
+    const link = href && PORTABLE_LINK_PREFIX.test(href) && parseUrl(href) ? { href } : null;
     parts.push(boundary);
+    if (link) parts.push(link);
     collectHtmlCellText(element, parts, preformatted);
+    if (link) parts.push(null);
     parts.push(boundary);
   }
 }
@@ -849,30 +856,46 @@ function collectHtmlCellText(node: Node, parts: string[], preformatted: boolean)
  * become one break between content, and none where a break already ends the line.
  */
 function htmlCellContent(cell: Element): string {
-  const parts: string[] = [];
+  const parts: HtmlCellPart[] = [];
   collectHtmlCellText(cell, parts, false);
-  const tokens = parts
-    .join("")
-    .replace(COLLAPSIBLE_WHITESPACE, " ")
-    .split(/([\u0001\u0002])/);
+  parts.push(null);
   let html = "";
   let atLineStart = true;
   let pendingBlockEdge = false;
-  for (const token of tokens) {
-    if (token === CELL_LINE_BREAK) {
-      html = `${html.replace(/ +$/, "")}<br>`;
-      atLineStart = true;
-      pendingBlockEdge = false;
-    } else if (token === CELL_BLOCK_EDGE) {
-      pendingBlockEdge = true;
-    } else {
-      const text = atLineStart || pendingBlockEdge ? token.replace(/^ +/, "") : token;
-      if (!text) continue;
-      if (pendingBlockEdge && !atLineStart) html = `${html.replace(/ +$/, "")}<br>`;
-      html += escapeHtml(text).replaceAll("\u00a0", "&nbsp;");
-      atLineStart = false;
-      pendingBlockEdge = false;
+  let link: { href: string } | null = null;
+  let rawText = "";
+  for (const part of parts) {
+    if (typeof part === "string") {
+      rawText += part;
+      continue;
     }
+
+    let content = "";
+    const tokens = rawText.replace(COLLAPSIBLE_WHITESPACE, " ").split(/([\u0001\u0002])/);
+    for (const token of tokens) {
+      if (token === CELL_LINE_BREAK) {
+        content = `${content.replace(/ +$/, "")}<br>`;
+        atLineStart = true;
+        pendingBlockEdge = false;
+      } else if (token === CELL_BLOCK_EDGE) {
+        pendingBlockEdge = true;
+      } else {
+        const text = atLineStart || pendingBlockEdge ? token.replace(/^ +/, "") : token;
+        if (!text) continue;
+        if (pendingBlockEdge && !atLineStart) content = `${content.replace(/ +$/, "")}<br>`;
+        content += escapeHtml(text).replaceAll("\u00a0", "&nbsp;");
+        atLineStart = false;
+        pendingBlockEdge = false;
+      }
+    }
+    const label = content.trim();
+    const href = link?.href;
+    html +=
+      href && label
+        ? content.replace(label, () => `<a href="${escapeHtml(href)}">${label}</a>`)
+        : content;
+    link = part;
+    rawText = "";
   }
   return html.replace(/ +$/, "");
 }
@@ -946,7 +969,7 @@ function htmlTableSection(tag: string, rows: ReadonlyArray<Element>, rtl: boolea
 /**
  * Inline-styled `<table>` markup without app chrome, so rich paste targets get a table.
  * Sections, header cells, spans, line breaks, direction, and alignment follow the source.
- * Cell content is text: inline formatting and link targets are not copied.
+ * Cell content is text with portable hyperlinks.
  */
 export function serializeTableElementToHtml(table: Element): string {
   const direction = table.getAttribute("dir");
